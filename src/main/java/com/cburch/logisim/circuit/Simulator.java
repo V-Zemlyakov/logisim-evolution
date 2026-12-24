@@ -16,6 +16,7 @@ import com.cburch.logisim.gui.log.ComponentSelector;
 import com.cburch.logisim.prefs.AppPreferences;
 import com.cburch.logisim.util.CollectionUtil;
 import com.cburch.logisim.util.UniquelyNamedThread;
+import java.awt.KeyboardFocusManager;
 import java.util.ArrayList;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -229,7 +230,7 @@ public class Simulator {
     boolean setPropagator(Propagator prop) {
       var smoothFactor = 1;
       if (prop != null) {
-        final var opts = prop.getRootState().getProject().getOptions();
+        // final var opts = prop.getRootState().getProject().getOptions();
         // smoothFactor = opts.getAttributeSet().getValue(Options.ATTR_SIM_SMOOTH); #TODO: implement smooth factor
         if (smoothFactor < 1) {
           smoothFactor = 1;
@@ -578,11 +579,15 @@ public class Simulator {
       osc = prop != null && prop.isOscillating();
 
       var clockDied = false;
+      var autoPropagatingDisabled = false;
       exceptionEncountered = oops;
       oscillating = osc;
       simStateLock.lock();
       try {
         if (osc) {
+          if (autoPropagating) {
+            autoPropagatingDisabled = true;
+          }
           autoPropagating = false;
           autoPropagatingUnsynchronized = false;
           nudgeRequested = false;
@@ -605,7 +610,7 @@ public class Simulator {
       if (ticked || stepped || propagated || doNudge) {
         sim.firePropagationCompleted(ticked, stepped && !propagated, propagated);
       }
-      if (clockDied) {
+      if (clockDied || autoPropagatingDisabled) {
         sim.fireSimulatorStateChanged();
       }
       return true;
@@ -635,7 +640,7 @@ public class Simulator {
           }
           SwingUtilities.invokeLater(new Runnable() {
               public void run() {
-                JOptionPane.showMessageDialog(null, "The simulator crashed. Save your work and restart Logisim.");
+                JOptionPane.showMessageDialog(KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow(), "The simulator crashed. Save your work and restart Logisim.");
               }
               // TODO: Hardcoded String
             });

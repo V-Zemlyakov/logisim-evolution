@@ -46,6 +46,7 @@ import com.cburch.logisim.proj.ProjectListener;
 import com.cburch.logisim.proj.Projects;
 import com.cburch.logisim.tools.AddTool;
 import com.cburch.logisim.tools.Tool;
+import com.cburch.logisim.util.FontUtil;
 import com.cburch.logisim.util.HorizontalSplitPane;
 import com.cburch.logisim.util.JFileChoosers;
 import com.cburch.logisim.util.LocaleListener;
@@ -81,13 +82,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.Timer;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.JTabbedPane;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.WindowConstants;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
@@ -106,7 +107,6 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
   private static final double DEFAULT_VHDL_CONSOLE_SPLIT = 0.75;
   private static final double MIN_VHDL_CONSOLE_SPLIT = 0.05;
   private static final double MAX_VHDL_CONSOLE_SPLIT = 0.95;
-  private final Timer timer = new Timer();
   private final Project project;
   private final MyProjectListener myProjectListener = new MyProjectListener();
   // GUI elements shared between views
@@ -120,6 +120,7 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
   private final JPanel rightPanel;
   private final JPanel mainPanelSuper;
   private final CardPanel mainPanel;
+  private final UnifiedHeaderBar headerBar;
   // left-side elements
   private final JTabbedPane topTab;
   private final JTabbedPane bottomTab;
@@ -144,7 +145,7 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
   private Double lastFraction = AppPreferences.WINDOW_RIGHT_SPLIT.get();
   private final RegTabContent regTabContent;
 
-  public Frame(Project project) {
+  public Frame(Project project, int offset) {
     super(project);
     this.project = project;
 
@@ -181,14 +182,11 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     toolbox = new Toolbox(project, this, menuListener);
     simExplorer = new SimulationExplorer(project, menuListener);
     bottomTab = new JTabbedPane();
-    var fontName = "Dialog";
     final var appFont = AppPreferences.APP_FONT.get();
     if (appFont != null && !appFont.isBlank()) {
-      fontName = appFont;
+      final var fontStyle = AppPreferences.getPreferredFontStyle(appFont);
+      bottomTab.setFont(AppPreferences.getScaledFont(new Font(appFont, fontStyle, 9)));
     }
-
-    var fontStyle = AppPreferences.getPreferredFontStyle(fontName);
-    bottomTab.setFont(AppPreferences.getScaledFont(new Font(fontName, fontStyle, 9)));
     bottomTab.add(attrTable = new AttrTable(this));
     regTabContent = new RegTabContent(this);
     bottomTab.add(regTabContent);
@@ -213,7 +211,12 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     simPanel.add(simExplorer, BorderLayout.CENTER);
 
     topTab = new JTabbedPane();
-    topTab.setFont(new Font(fontName, fontStyle, 9));
+    if (appFont != null && !appFont.isBlank()) {
+      final var fontStyle = AppPreferences.getPreferredFontStyle(appFont);
+      topTab.setFont(new Font(appFont, fontStyle, 9));
+    } else {
+      topTab.setFont(topTab.getFont().deriveFont(Font.BOLD));
+    }
     topTab.add(explPanel);
     topTab.add(simPanel);
 
@@ -243,8 +246,12 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     }
     getContentPane().add(mainRegion, BorderLayout.CENTER);
 
-    localeChanged();
+    headerBar = new UnifiedHeaderBar(this, project);
 
+    placeHeaderBar();
+    AppPreferences.USE_HEADER_BAR.addPropertyChangeListener(myProjectListener);
+
+    localeChanged();
     this.setSize(AppPreferences.WINDOW_WIDTH.get(), AppPreferences.WINDOW_HEIGHT.get());
     final var prefPoint = getInitialLocation();
     if (prefPoint != null) {
@@ -255,7 +262,7 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     menuListener.register(mainPanel);
     keyboardToolSelection = KeyboardToolSelection.register(toolbar);
 
-    project.setFrame(this);
+    project.setFrame(this, offset);
     if (project.getTool() == null) {
       project.setTool(project.getOptions().getToolbarData().getFirstTool());
     }
@@ -596,7 +603,7 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     final var title = new StringBuilder();
 
     title
-        .append(project.isFileDirty() ? (Main.DIRTY_MARKER + " ") : "")
+        .append((project.isFileDirty()) ? FontUtil.getDisplayableString(UIManager.getFont("Label.font"), Main.DIRTY_MARKER_UNICODE, Main.DIRTY_MARKER) + " " : "")
         .append(
             (circuit != null)
                 ? S.get("titleCircFileKnown", circuit.getName(), name)
@@ -703,6 +710,16 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     return layoutZoomModel;
   }
 
+  public ZoomModel getActiveZoomModel() {
+    final var view = getEditorView();
+    if (EDIT_HDL.equals(view)) {
+      return null;
+    }
+    return (EDIT_APPEARANCE.equals(view) && appearance != null)
+        ? appearance.getZoomModel()
+        : layoutZoomModel;
+  }
+
   private void rememberLayoutView(Object active) {
     if (active instanceof CircuitState state) {
       layoutViewMemory.remember(
@@ -727,13 +744,22 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
   private void initializeLayoutView(Circuit circuit) {
     if (circuit == null || project.getCurrentCircuit() != circuit) return;
 
-    final var graphics = layoutCanvas.getGraphics();
-    final var bounds = graphics == null ? circuit.getBounds() : circuit.getBounds(graphics);
-    final var initialZoom =
-        ZoomControl.computeInitialZoomFactor(
-            bounds,
-            layoutCanvasPane.getViewport().getSize(),
-            layoutZoomModel.getZoomOptions());
+    double initialZoom;
+    if (AppPreferences.ZOOM_OPEN_LAST_USED.equals(AppPreferences.OPEN_CIRCUIT_ZOOM.get())) {
+      // Open at the zoom used when Logisim last exited, clamped to the zoom
+      // options offered by the zoom control, and still center the view.
+      initialZoom =
+          ZoomControl.clampZoomFactor(
+              layoutZoomModel.getZoomOptions(), AppPreferences.LAYOUT_ZOOM.get());
+    } else {
+      final var graphics = layoutCanvas.getGraphics();
+      final var bounds = graphics == null ? circuit.getBounds() : circuit.getBounds(graphics);
+      initialZoom =
+          ZoomControl.computeInitialZoomFactor(
+              bounds,
+              layoutCanvasPane.getViewport().getSize(),
+              layoutZoomModel.getZoomOptions());
+    }
     layoutZoomModel.setZoomFactor(initialZoom);
     SwingUtilities.invokeLater(
         () -> {
@@ -760,6 +786,10 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     bottomTab.setTitleAt(1, S.get("stateTab"));
   }
 
+  public void toggleSidebar() {
+    setExplorerVisible(!isExplorerVisible());
+  }
+
   private void placeToolbar() {
     final var loc = AppPreferences.TOOLBAR_PLACEMENT.get();
     rightPanel.remove(toolbar);
@@ -784,6 +814,16 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     }
     getContentPane().validate();
   }
+
+  private void placeHeaderBar() {
+    getContentPane().remove(headerBar);
+    if (AppPreferences.USE_HEADER_BAR.getBoolean()) {
+      getContentPane().add(headerBar, BorderLayout.NORTH);
+    }
+    getContentPane().validate();
+    getContentPane().repaint();
+  }
+
 
   public void savePreferences() {
     AppPreferences.TICK_FREQUENCY.set(project.getSimulator().getTickFrequency());
@@ -1021,7 +1061,7 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
           if (appearance != null) {
             appearance.setCircuit(project, project.getCircuitState());
           }
-          viewAttributes(project.getTool());
+          viewCircuitAttributes();
         } else if (event.getData() instanceof HdlModel model) {
           setHdlEditorView(model);
           viewCircuitAttributes();
@@ -1034,10 +1074,12 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
           // for startup
           return;
         }
-        final var oldTool = (Tool) event.getOldData();
-        final var newTool = (Tool) event.getData();
         if (!getEditorView().equals(EDIT_APPEARANCE)) {
-          viewAttributes(oldTool, newTool, false);
+          final var oldTool = (Tool) event.getOldData();
+          final var newTool = (Tool) event.getData();
+          viewAttributes(oldTool, newTool, true);
+        } else if (action == ProjectEvent.UNDO_COMPLETE || action == ProjectEvent.REDO_COMPLETE) {
+          viewAttributes(project.getTool(), true);
         }
       }
     }
@@ -1046,6 +1088,8 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
     public void propertyChange(PropertyChangeEvent event) {
       if (AppPreferences.TOOLBAR_PLACEMENT.isSource(event)) {
         placeToolbar();
+      } else if (AppPreferences.USE_HEADER_BAR.isSource(event)) {
+        placeHeaderBar();
       }
     }
 
@@ -1062,16 +1106,15 @@ public class Frame extends LFrame.MainWindow implements LocaleListener {
 
     @Override
     public void windowClosing(WindowEvent e) {
-      if (confirmClose(S.get("confirmCloseTitle"))) {
-        layoutCanvas.closeCanvas();
-        timer.cancel();
-        Frame.this.dispose();
-      }
+      ProjectActions.doClose(project);
     }
 
     @Override
     public void windowClosed(WindowEvent e) {
       keyboardToolSelection.close();
+      if (headerBar != null) {
+        headerBar.dispose();
+      }
     }
 
     @Override

@@ -72,15 +72,24 @@ public class Main {
         if (appFont != null && !appFont.isBlank()) {
           updateGlobalFont(appFont);
         } else {
-          UIManager.put(
-              "ToolTip.font",
-            new FontUIResource("SansSerif", Font.BOLD, AppPreferences.getScaled(12)));
-          UIManager.put(
-              "Tree.font",
-            new FontUIResource("SansSerif", Font.BOLD, AppPreferences.getScaled(12)));
-          UIManager.put(
-              "MenuItem.acceleratorFont",
-            new FontUIResource("SansSerif", Font.PLAIN, AppPreferences.getScaled(12)));
+          final var tooltipFont = UIManager.get("ToolTip.font");
+          if (tooltipFont != null) {
+            UIManager.put("ToolTip.font",
+                ((Font) tooltipFont).deriveFont(Font.BOLD, AppPreferences.getScaled(12))
+            );
+          }
+          final var treeFont = UIManager.get("Tree.font");
+          if (treeFont != null) {
+            UIManager.put("Tree.font",
+                ((Font) treeFont).deriveFont(Font.BOLD, AppPreferences.getScaled(12))
+            );
+          }
+          final var menuItemFont = UIManager.get("MenuItem.acceleratorFont");
+          if (menuItemFont != null) {
+            UIManager.put("MenuItem.acceleratorFont",
+                ((Font) menuItemFont).deriveFont(Font.PLAIN, AppPreferences.getScaled(12))
+            );
+          }
         }
       }
     } catch (ClassNotFoundException
@@ -117,7 +126,8 @@ public class Main {
   public static boolean headless = false;
 
   // FloppyDisk unicode character: https://charbase.com/1f4be-unicode-floppy-disk
-  public static final String DIRTY_MARKER = "\ud83d\udcbe";
+  public static final String DIRTY_MARKER_UNICODE = "💾";
+  public static final String DIRTY_MARKER = "*";
 
   public static boolean hasGui() {
     return !headless;
@@ -127,8 +137,13 @@ public class Main {
    * Updates all UI defaults to use the specified font family.
    * It ensures that the preferred font is applied across
    * all Look and Feels (FlatLaf, Metal, Nimbus, etc.).
+   * A blank preference leaves the look-and-feel fonts unchanged.
    */
-  private static void updateGlobalFont(String appFont) {
+  static void updateGlobalFont(String appFont) {
+    if (appFont == null || appFont.isBlank()) {
+      return;
+    }
+
     try {
       com.formdev.flatlaf.FlatLaf.setPreferredFontFamily(appFont);
     } catch (Throwable ignored) {
@@ -159,6 +174,8 @@ public class Main {
     }
 
     UIManager.put("ToolTip.font",
+        new FontUIResource(appFont, AppPreferences.getPreferredFontStyle(appFont), AppPreferences.getScaled(12)));
+    UIManager.put("Tree.font",
         new FontUIResource(appFont, AppPreferences.getPreferredFontStyle(appFont), AppPreferences.getScaled(12)));
     UIManager.put("MenuItem.acceleratorFont",
         new FontUIResource(appFont, AppPreferences.getPreferredFontStyle(appFont), AppPreferences.getScaled(12)));

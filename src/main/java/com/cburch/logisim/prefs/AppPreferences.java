@@ -104,8 +104,48 @@ public class AppPreferences {
       return separator < 0 ? lookAndFeel : lookAndFeel.substring(separator + 1);
     }
 
+    // Preferences keys are limited to Preferences.MAX_KEY_LENGTH (80) characters. A long
+    // LookAndFeel name such as SolarizedLightThemeDarklafLookAndFeel would push the
+    // ".defaults." key of a long color identifier past that limit and crash startup with
+    // "Key too long", so long theme names are stored under a compact, deterministic
+    // segment (a readable prefix plus a hash of the full name) instead. Short theme
+    // names keep their existing keys unchanged.
+    private static final int MAX_THEME_SEGMENT_LENGTH = 20;
+
+    private static String themeSegment() {
+      final var name = themeName();
+      if (name.length() <= MAX_THEME_SEGMENT_LENGTH) {
+        return name;
+      }
+      return name.substring(0, 12) + "-" + String.format("%08x", name.hashCode());
+    }
+
     private static String themePrefix() {
-      return THEME_COLOR_PREFIX + themeName() + ".";
+      return THEME_COLOR_PREFIX + themeSegment() + ".";
+    }
+
+    // Copies a value stored under the pre-compaction (full theme name) key, if that key
+    // was short enough to have been written, so custom colors survive the rename.
+    private void migrateLongThemeKey(String oldKey, String newKey) {
+      if (oldKey.equals(newKey) || oldKey.length() > Preferences.MAX_KEY_LENGTH) {
+        return;
+      }
+      final var prefs = getPrefs();
+      final var oldValue = prefs.get(oldKey, null);
+      if (oldValue != null) {
+        if (prefs.get(newKey, null) == null) {
+          prefs.put(newKey, oldValue);
+        }
+        prefs.remove(oldKey);
+      }
+    }
+
+    private void migrateLongThemeKeys() {
+      final var oldPrefix = THEME_COLOR_PREFIX + themeName() + ".";
+      migrateLongThemeKey(oldPrefix + getIdentifier(), getPreferenceKey());
+      migrateLongThemeKey(
+          oldPrefix + DEFAULT_COLOR_SEGMENT.substring(1) + getIdentifier(),
+          getDefaultPreferenceKey());
     }
 
     private String getDefaultPreferenceKey() {
@@ -134,6 +174,7 @@ public class AppPreferences {
     }
 
     private void migrateLegacyPreference() {
+      migrateLongThemeKeys();
       final var prefs = getPrefs();
       final var themeKey = getPreferenceKey();
       final var legacyValue = prefs.get(getIdentifier(), null);
@@ -154,6 +195,7 @@ public class AppPreferences {
 
     @Override
     protected void reload() {
+      migrateLongThemeKeys();
       ensureThemeDefault();
       super.reload();
     }
@@ -577,6 +619,10 @@ public class AppPreferences {
     recentProjects.updateRecent(file);
   }
 
+  public static void removeRecentFile(File file) {
+    recentProjects.removeRecent(file);
+  }
+
   // class variables for maintaining consistency between properties,
   // internal variables, and other classes
   private static Preferences prefs = null;
@@ -670,6 +716,8 @@ public class AppPreferences {
   public static final String TOOLBAR_HIDDEN = "hidden";
   public static final PrefMonitor<Boolean> SHOW_TICK_RATE =
       create(new PrefMonitorBoolean("showTickRate", false));
+  public static final PrefMonitor<Boolean> RECENTER_ON_DOUBLE_MIDDLE_MOUSE =
+      create(new PrefMonitorBoolean("recenterOnDoubleMiddleMouse", true));
   public static final PrefMonitor<String> TOOLBAR_PLACEMENT =
       create(
           new PrefMonitorStringOpts(
@@ -691,6 +739,18 @@ public class AppPreferences {
                   Direction.EAST.toString(),
                   Direction.WEST.toString()},
               Direction.EAST.toString()));
+
+  public static final String ZOOM_OPEN_FIT = "fit";
+  public static final String ZOOM_OPEN_LAST_USED = "lastUsed";
+  public static final PrefMonitor<String> OPEN_CIRCUIT_ZOOM =
+      create(
+          new PrefMonitorStringOpts(
+              "openCircuitZoom",
+              new String[] {ZOOM_OPEN_FIT, ZOOM_OPEN_LAST_USED},
+              ZOOM_OPEN_FIT));
+
+  public static final PrefMonitor<Boolean> USE_HEADER_BAR =
+      create(new PrefMonitorBoolean("useHeaderBar", true));
 
   public static final PrefMonitor<String> LookAndFeel =
       create(new PrefMonitorString("LookAndFeel", FlatIntelliJLaf.class.getName()));
@@ -828,6 +888,11 @@ public class AppPreferences {
     resetThemeColor(TABLE_CURSOR_COLOR);
     resetThemeColor(TABLE_HIGHLIGHT_COLOR);
     resetThemeColor(TABLE_SELECTION_COLOR);
+    resetSimulationColors();
+  }
+
+  // Restores only the current theme's simulation colors.
+  public static void resetSimulationColors() {
     resetThemeColor(TRUE_COLOR);
     resetThemeColor(FALSE_COLOR);
     resetThemeColor(UNKNOWN_COLOR);
